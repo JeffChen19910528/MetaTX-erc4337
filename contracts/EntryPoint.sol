@@ -31,6 +31,16 @@ contract EntryPoint {
     }
 
     function handleOps(UserOperation[] calldata ops, address beneficiary) external {
+        require(ops.length > 0, "No operations provided");
+
+        uint256 meta_tx_id = ops[0].meta_tx_id;
+
+        // Ensure all ops belong to the same meta_tx_id
+        for (uint256 i = 1; i < ops.length; i++) {
+            require(ops[i].meta_tx_id == meta_tx_id, "Mixed meta_tx_id not allowed");
+        }
+
+        // Copy and sort operations by meta_tx_order_id
         UserOperation[] memory sortedOps = new UserOperation[](ops.length);
         for (uint256 i = 0; i < ops.length; i++) {
             sortedOps[i] = ops[i];
@@ -46,9 +56,7 @@ contract EntryPoint {
             }
         }
 
-        uint256 meta_tx_id = sortedOps[0].meta_tx_id;
-
-        // 使用 try/catch 呼叫內部函數，保證 ACID 原子性
+        // Perform ACID-style grouped execution using self-call
         try this._processSortedOps(sortedOps, meta_tx_id, beneficiary) {
             emit MetaTransactionHandled(meta_tx_id, true);
         } catch Error(string memory err) {
@@ -86,7 +94,6 @@ contract EntryPoint {
                 op.userOpsCount
             ));
 
-            // 驗證與執行，任一失敗會直接 revert 整體流程
             IWallet(op.sender).validateUserOp(op, userOpHash, 0);
 
             (bool callSuccess, bytes memory ret) = op.sender.call{gas: op.callGasLimit}(op.callData);
