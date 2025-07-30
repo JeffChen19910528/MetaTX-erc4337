@@ -2,6 +2,7 @@ const express = require('express');
 const ethers = require('ethers');
 const bodyParser = require('body-parser');
 const fs = require('fs');
+const ExcelJS = require('exceljs');
 
 const deployInfo = JSON.parse(fs.readFileSync('deploy.json'));
 const ENTRY_POINT_ADDRESS = deployInfo.entryPoint;
@@ -184,6 +185,7 @@ setInterval(async () => {
     }
 }, 3000);
 
+// 每 2 分鐘（120,000 毫秒）
 setInterval(() => {
     const currentCount = totalUserOpsProcessed;
     const opsThisInterval = currentCount - lastUserOpsCount;
@@ -200,10 +202,33 @@ setInterval(() => {
     tpsLog.push(logEntry);
     fs.writeFileSync(TPS_LOG_FILE, JSON.stringify(tpsLog, null, 2));
 
-    console.log(`📈 [TPS LOG] Interval ${logEntry.interval}: ${logEntry.userOpsProcessed} ops, TPS = ${tps}`);
+    // ✅ ExcelJS 輸出
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet("TPS Log");
 
+    worksheet.columns = [
+      { header: 'Interval', key: 'interval', width: 10 },
+      { header: 'Timestamp', key: 'timestamp', width: 25 },
+      { header: 'UserOps Processed', key: 'userOpsProcessed', width: 20 },
+      { header: 'TPS', key: 'tps', width: 10 },
+      { header: 'Total UserOps', key: 'totalUserOpsProcessed', width: 20 }
+    ];
+
+    tpsLog.forEach(entry => {
+      worksheet.addRow(entry);
+    });
+
+    workbook.xlsx.writeFile('./tps-log.xlsx')
+      .then(() => {
+        console.log('📄 Excel 檔案已更新:tps-log.xlsx');
+      })
+      .catch(err => {
+        console.error('⚠️ 無法寫入 Excel:', err);
+      });
+
+    console.log(`📈 [TPS LOG] Interval ${logEntry.interval}: ${logEntry.userOpsProcessed} ops, TPS = ${tps}`);
     lastUserOpsCount = currentCount;
-}, 10_000);
+}, 120000);
 
 app.listen(PORT, () => {
     console.log(`🚀 Bundler server listening at http://localhost:${PORT}`);
