@@ -1,2 +1,17 @@
 node_modules
-node_modules
+
+# Claude Code local recovery checkpoints
+.claude_recovery/
+
+# secrets
+.env
+
+# generated / runtime artifacts
+deploy.json
+tps-log.json
+tps-log.xlsx
+revert-errors.log
+
+# hardhat
+artifacts
+cache

@@ -1,6 +1,6 @@
 const hre = require("hardhat");
 const fs = require("fs");
-require("dotenv").config();
+const config = require("../lib/config");
 
 async function main() {
     const provider = hre.ethers.provider;
@@ -54,8 +54,8 @@ async function main() {
         });
     }
 
-    fs.writeFileSync("deploy.json", JSON.stringify(deployResult, null, 2));
-    console.log("\n📦 所有合約與錢包已部署完成，資訊已寫入 deploy.json");
+    fs.writeFileSync(config.DEPLOY_FILE, JSON.stringify(deployResult, null, 2));
+    console.log(`\n📦 所有合約與錢包已部署完成，資訊已寫入 ${config.DEPLOY_FILE}`);
 }
 
 main().catch((error) => {
