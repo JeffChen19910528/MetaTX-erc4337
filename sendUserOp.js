@@ -25,10 +25,13 @@ const actions = [
 ];
 
 async function main() {
-  const meta_tx_id = Date.now();
+  // 隨機 ID：可預測的 meta_tx_id 會讓其他參與者能先行佔用
+  const meta_tx_id = ethers.toBigInt(ethers.randomBytes(16)).toString();
   const nonceMap = await fetchNonces(walletMap);
+  const { chainId } = await provider.getNetwork();
 
   await sendBatch({
+    chainId,
     walletMap,
     nonceMap,
     actions,

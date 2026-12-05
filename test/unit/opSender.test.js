@@ -24,7 +24,7 @@ function startCapturingServer() {
 
 describe("lib/opSender.sendBatch", () => {
   const counterAddress = "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1";
-  const entryPointAddress = "0xE1E1E1e1E1E1e1e1E1E1E1e1e1e1E1E1E1E1e1e1";
+  const entryPointAddress = "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1";
 
   let server, received, url;
 
@@ -62,6 +62,7 @@ describe("lib/opSender.sendBatch", () => {
       metaTxId: 1,
       counterAddress,
       entryPointAddress,
+      chainId: 31337n,
       bundlerUrl: url,
     });
 
@@ -85,6 +86,7 @@ describe("lib/opSender.sendBatch", () => {
       metaTxId: 2,
       counterAddress,
       entryPointAddress,
+      chainId: 31337n,
       bundlerUrl: url,
       refreshNonces: true,
     });
@@ -104,6 +106,7 @@ describe("lib/opSender.sendBatch", () => {
       metaTxId: 3,
       counterAddress,
       entryPointAddress,
+      chainId: 31337n,
       bundlerUrl: url,
       onBeforeSend: (info) => seen.push(info),
     });

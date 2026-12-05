@@ -24,37 +24,66 @@ const actionsTemplate = [
   { wallet: "B", action: "increase", fee: 10e9 },
 ];
 
+const STALL_MS = 15000;
+
 async function main() {
+  const { chainId } = await provider.getNetwork();
   const nonceMap = await fetchNonces(walletMap);
 
   const start = Date.now();
   const duration = 20 * 60 * 1000; // 20 minutes
   let batchCount = 0;
+  let sending = false;
+  let resync = false;
+  let lastChain = "";
+  let lastProgress = Date.now();
+
+  // Nonces are tracked locally so batches can queue up ahead of the chain. They are
+  // re-read only after a send error, or when the chain stops moving while we are ahead.
+  async function needsResync() {
+    const chain = await fetchNonces(walletMap);
+    const snapshot = JSON.stringify(Object.entries(chain).sort());
+    const ahead = Object.keys(chain).some((n) => nonceMap[n] > chain[n]);
+    if (snapshot !== lastChain || !ahead) {
+      lastChain = snapshot;
+      lastProgress = Date.now();
+    }
+    return resync || Date.now() - lastProgress > STALL_MS;
+  }
 
   const interval = setInterval(async () => {
-    const now = Date.now();
-    if (now - start >= duration) {
+    if (Date.now() - start >= duration) {
       clearInterval(interval);
       console.log("✅ 實驗完成，共發送批次:", batchCount);
       return;
     }
+    if (sending) return; // never overlap two batches: they share nonces
+    sending = true;
 
-    const meta_tx_id = Date.now(); // 每批唯一 ID
-    const actions = JSON.parse(JSON.stringify(actionsTemplate));
-
-    await sendBatch({
-      walletMap,
-      nonceMap,
-      actions,
-      metaTxId: meta_tx_id,
-      counterAddress: COUNTER_ADDRESS,
-      entryPointAddress: ENTRY_POINT_ADDRESS,
-      bundlerUrl: config.BUNDLER_URL,
-      refreshNonces: true,
-      onBeforeSend: ({ index, walletName, action }) =>
-        console.log(`📤 發送 UserOp #${index} (${walletName} - ${action})`),
-    });
-    batchCount++;
+    try {
+      const refreshNonces = await needsResync();
+      await sendBatch({
+        walletMap,
+        nonceMap,
+        actions: actionsTemplate,
+        metaTxId: ethers.toBigInt(ethers.randomBytes(16)).toString(), // 每批唯一且不可預測
+        chainId,
+        counterAddress: COUNTER_ADDRESS,
+        entryPointAddress: ENTRY_POINT_ADDRESS,
+        bundlerUrl: config.BUNDLER_URL,
+        refreshNonces,
+        onBeforeSend: ({ index, walletName, action }) =>
+          console.log(`📤 發送 UserOp #${index} (${walletName} - ${action})`),
+      });
+      if (refreshNonces) lastProgress = Date.now();
+      resync = false;
+      batchCount++;
+    } catch (err) {
+      resync = true;
+      console.error("⚠️ 批次發送失敗:", err.response?.data?.error || err.message);
+    } finally {
+      sending = false;
+    }
   }, 3000);
 }
 

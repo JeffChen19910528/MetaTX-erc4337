@@ -1,38 +1,68 @@
 # ERC-4337 Meta-Transaction 專案
 
-一個最小化的 ERC-4337 風格 Account Abstraction 示範專案：`EntryPoint` 合約接收一批
-`UserOperation`，依 `meta_tx_id` 分組、依 `meta_tx_order_id` 排序後，透過 `SimpleWallet`
-以 ACID 語意（整批成功或整批回滾）執行對 `Counter` 合約的呼叫。專案同時附上一個以
-Express 實作的離線 Bundler，以及發送 / 觀測 UserOperation 的腳本。
+一個最小化的 ERC-4337 風格 Account Abstraction 示範專案：同一個 `meta_tx_id` 的一組
+`UserOperation` 依 `meta_tx_order_id` 順序透過 `SimpleWallet` 以 ACID 語意（整組成功或
+整組回滾）執行。Bundler 會把多組 meta-transaction 打包成一筆鏈上交易，各組彼此隔離。
+專案附上以 Express 實作的離線 Bundler、發送 / 觀測腳本、壓力測試與滲透測試。
+
+> 這是示範專案，並非完整的 ERC-4337 實作（不支援 `initCode`、paymaster、gas 費用結算），
+> 合約未經第三方稽核，請勿直接用於主網資產。
 
 ## 專案結構
 
 ```
 contracts/
-  EntryPoint.sol      handleOps()：分組、排序、ACID 執行、事件
-  SimpleWallet.sol     驗證簽章 + nonce，執行實際呼叫
+  EntryPoint.sol       handleOps()（單組）/ handleMetaTxs()（多組、各組隔離）
+  SimpleWallet.sol     驗證簽章 + nonce、execute、withdraw
   Counter.sol          示範用的目標合約
 
-lib/                   所有 Node 腳本共用的核心邏輯（見下方「重構說明」）
-  config.js             環境變數 / deploy.json / 路徑等設定
-  abi.js                Counter / SimpleWallet / EntryPoint 的 ABI 片段
-  userOp.js             建構 callData、計算 UserOpHash、簽章
-  opSender.js           建立 walletMap、查詢 nonce、組 batch 送出至 Bundler
-  bundlerCore.js         Bundler 核心：分組排序、送出 handleOps、解析事件、錯誤紀錄
-  tpsLogger.js           TPS 週期性快照（JSON + Excel）
+lib/
+  config.js            環境變數 / deploy.json / 限制參數
+  abi.js               ABI 片段
+  userOp.js            建構 callData、計算 UserOpHash、簽章
+  recover.js           原生 secp256k1 簽章還原（Bundler 熱路徑）
+  validate.js          外部輸入的嚴格格式檢查
+  mempool.js           待處理 meta-tx 池（O(1) 收件、依 nonce 鏈挑選 bundle）
+  bundlerCore.js       收件驗證、模擬、打包、送出、重試
+  server.js            加固過的 JSON-RPC HTTP 介面
+  startBundler.js      兩個 Bundler 入口共用的啟動流程
+  opSender.js          組 batch、簽章、送出至 Bundler
+  tpsLogger.js         TPS 週期性快照（JSON + Excel）
 
-scripts/deploy.js       部署 EntryPoint / Counter / 兩個 SimpleWallet，寫入 deploy.json
-bundler.js               Bundler（僅送出，不量測 TPS）
-bundler-tps.js            Bundler + 每 2 分鐘寫入 TPS 快照（tps-log.json / tps-log.xlsx）
-sendUserOp.js             發送一批交錯 A/B 的 UserOperation（單次）
-sendUserOp-tps.js          20 分鐘內每 3 秒送一批，用於量測 Bundler 的 TPS
-fundWallet.js              從 Hardhat 帳戶 #0 轉帳給每個 SimpleWallet
-checkCounter.js            讀取 Counter 數值與最近的 UserOpHandled 事件
-
-test/
-  EntryPoint.integration.test.js   對合約的整合測試（部署、簽章、handleOps 流程）
-  unit/                             對 lib/ 內純邏輯的單元測試
+scripts/deploy.js      部署合約，寫入 deploy.json（不含私鑰）
+bundler.js             Bundler
+bundler-tps.js         Bundler + 每 2 分鐘寫入 TPS 快照
+sendUserOp.js          發送一組交錯 A/B 的 UserOperation（單次）
+sendUserOp-tps.js      20 分鐘內每 3 秒送一組
+fundWallet.js          從 Hardhat 帳戶 #0 轉帳給每個 SimpleWallet
+checkCounter.js        讀取 Counter 數值與最近事件
+stress/                壓力測試（自動啟動隔離的節點與 Bundler）
+security/              滲透測試（同上）
+test/                  合約整合 / 安全回歸測試與 lib/ 單元測試
 ```
+
+## 設計
+
+```
+client ──eth_sendUserOperation──▶ server ──▶ validate + 簽章驗證 ──▶ mempool
+                                                                      │ 整組到齊
+                                                                      ▼
+                          EntryPoint.handleMetaTxs ◀── estimate ◀── 依 nonce 鏈挑選
+```
+
+- 一組 meta-tx 必須**完整到齊**才會執行；合約端強制 `userOpsCount == 組內筆數`，且
+  `meta_tx_order_id` 恰為 `0..n-1`。
+- 簽章雜湊綁定 `chainId` 與 EntryPoint 地址。
+- Bundler 只轉送 `deploy.json` 內登記的錢包，送出前先以 `estimateGas` 模擬，不為必定
+  失敗的交易付 gas。
+- 某組失敗只回滾該組，不影響同 bundle 內其他組。
+
+| 操作 | 時間複雜度 |
+|---|---|
+| 合約依 `meta_tx_order_id` 排列（原為 O(n²) 交換排序） | O(n) |
+| Mempool 收件 | O(1) |
+| 逾時清除 | 均攤 O(逾時組數) |
+| 依 nonce 鏈挑選 bundle | O(操作數)（衝突候選另計） |
 
 ## 安裝與部署步驟
 
@@ -41,9 +71,9 @@ test/
    npm install
    ```
 
-2. 設定環境變數（可選，皆有預設值；見下方「環境變數」）
+2. 設定環境變數（`PRIVATE_KEY_A` / `PRIVATE_KEY_B` 必填，其餘見下方「環境變數」）
    ```bash
-   cp .env.example .env   # 若尚未建立，至少需要 PRIVATE_KEY_A / PRIVATE_KEY_B
+   cp .env.example .env
    ```
 
 3. 啟動本地節點（開啟 Hardhat Network）
@@ -68,7 +98,7 @@ test/
    node bundler-tps.js
    ```
 
-7. 為錢包地址添加資金（示範用，Counter 呼叫本身不需要 SimpleWallet 持有 ETH）
+7. 為錢包地址添加資金（選用；可用 `SimpleWallet.withdraw` 取回）
    ```bash
    node fundWallet.js
    ```
@@ -107,49 +137,63 @@ test/
 ## 測試
 
 ```bash
-npm test
+npm test          # 合約整合 / 安全回歸測試 + lib/ 單元測試
+npm run stress    # 壓力測試
+npm run pentest   # 滲透測試（任一攻擊成功即 exit code 1）
 ```
 
-會執行 `test/EntryPoint.integration.test.js`（在 Hardhat in-process network 上部署合約，
-驗證單筆 / 多筆 UserOperation 的執行、meta_tx_order_id 排序、ACID 回滾、meta_tx_id
-混用拒絕、簽章驗證失敗等情境）以及 `test/unit/` 下針對 `lib/` 純邏輯（分組排序、
-UserOpHash 計算、nonce 管理、TPS 快照計算等）的單元測試。
+壓測參數：`PAIRS`、`METATX_PER_PAIR`、`OPS_PER_METATX`、`BLOCK_TIME_MS`（0 = automine）。
+`stress/` 與 `security/` 會自行啟動隔離的 Hardhat 節點（埠 8598/8599、3998/3999）。
 
 ## 環境變數
 
-所有變數皆由 `lib/config.js` 集中讀取，皆有可運作的預設值：
-
 | 變數 | 預設值 | 說明 |
 |---|---|---|
-| `PRIVATE_KEY_A` / `PRIVATE_KEY_B` | （必要，`scripts/deploy.js` 用） | 兩個 SimpleWallet 擁有者的私鑰 |
-| `RPC_URL` | `http://localhost:8545` | Hardhat 節點 RPC |
-| `BUNDLER_URL` | `http://localhost:3000/` | sendUserOp 腳本送出 UserOperation 的目標 |
-| `BUNDLER_PORT` | `3000` | Bundler 監聽埠 |
-| `BUNDLER_PRIVATE_KEY` | 內建示範私鑰 | Bundler 用來送出 `handleOps` 交易的私鑰 |
-| `DEPLOY_FILE` | `deploy.json` | 部署資訊輸出/讀取路徑 |
-| `REVERT_LOG_FILE` | `./revert-errors.log` | Bundler 批次送出失敗時的錯誤紀錄 |
-| `TPS_LOG_FILE` / `TPS_XLSX_FILE` | `./tps-log.json` / `./tps-log.xlsx` | `bundler-tps.js` 的 TPS 快照輸出 |
+| `PRIVATE_KEY_A` / `PRIVATE_KEY_B` | （必填） | 兩個 SimpleWallet 擁有者私鑰 |
+| `RPC_URL` | `http://127.0.0.1:8545` | 節點 RPC |
+| `BUNDLER_URL` | `http://127.0.0.1:3000/` | 發送腳本的目標 |
+| `BUNDLER_HOST` / `BUNDLER_PORT` | `127.0.0.1` / `3000` | Bundler 監聽位址 |
+| `BUNDLER_API_KEY` | 無 | 監聽非 loopback 位址時必填；以 `x-api-key` 標頭傳送 |
+| `BUNDLER_ALLOWED_HOSTS` | 無 | 額外允許的 `Host` 標頭（逗號分隔） |
+| `BUNDLER_PRIVATE_KEY` | 僅 chainId 31337 使用 Hardhat 公開帳號 #1 | 其他鏈必填 |
+| `BUNDLER_RATE_PER_SEC` | `2000` | 每個來源 IP 的請求速率上限 |
+| `BUNDLER_MAX_PENDING_OPS` | `10000` | Mempool 容量 |
+| `BUNDLER_PENDING_TTL_MS` | `60000` | 未完成 / 無法執行的 meta-tx 保留時間 |
+| `BUNDLER_MAX_OPS_PER_BUNDLE` | `200` | 單一 bundle 操作數上限 |
+| `BUNDLER_MAX_BUNDLE_GAS` | `15000000` | 單一 bundle gas 上限 |
+| `BUNDLER_LINGER_MS` / `BUNDLER_RETRY_MS` / `BUNDLER_POLLING_MS` | `50` / `1000` / `200` | 打包等待 / 重試 / receipt 輪詢間隔 |
+| `DEPLOY_FILE` | `deploy.json` | 部署資訊路徑 |
+| `REVERT_LOG_FILE` | `./revert-errors.log` | 錯誤紀錄（超過 5MB 輪替） |
+| `TPS_LOG_FILE` / `TPS_XLSX_FILE` | `./tps-log.json` / `./tps-log.xlsx` | TPS 快照輸出 |
 
-⚠️ `.env`、`deploy.json`、`tps-log.*`、`revert-errors.log` 皆已列入 `.gitignore`，
-不應提交到版本控制；若曾經提交過私鑰，請務必更換金鑰。
+⚠️ git 歷史中曾提交過 `.env` 與寫死在程式內的私鑰（Hardhat 公開測試帳號）。這些金鑰
+**任何真實網路上都不可使用**。舊版產生的 `deploy.json` 含私鑰，請刪除後重新部署。
 
-## 重構說明
+## 壓測與安全檢測結果（2026-12-06，本機 Hardhat）
 
-原本 `bundler.js` / `bundler-tps.js`、`sendUserOp.js` / `sendUserOp-tps.js` 幾乎是彼此的
-複製版本（僅差在 TPS 量測 / 長跑迴圈），且 RPC URL、私鑰、ABI、UserOpHash 計算等散落在
-每個檔案裡各自重複一份。重構將這些邏輯抽到 `lib/` 之下：
+800 筆 UserOps（200 組 × 4 筆、20 個錢包）：
 
-- `config.js` 統一設定來源，不再每個檔案各自 `JSON.parse(fs.readFileSync('deploy.json'))`
-  或硬編 RPC URL。
-- `abi.js` / `userOp.js` 讓所有腳本共用同一份 ABI 與 UserOpHash 計算邏輯——避免 Bundler
-  與發送端對雜湊演算法的認知不同步。
-- `opSender.js` 把「建立 walletMap、管理 nonce、組 UserOperation、送出至 Bundler」的邏輯
-  抽成 `sendBatch()`，`sendUserOp.js` 與 `sendUserOp-tps.js` 現在只是各自傳入不同的
-  actions / 排程方式的薄封裝。
-- `bundlerCore.js` 把「分組排序、組 handleOps calldata、送出交易、解析事件、記錄錯誤」
-  抽成可重用函式，`bundler.js` 與 `bundler-tps.js` 的差異只剩下是否要記錄 TPS。
-- `tpsLogger.js` 把 TPS 週期性寫檔（JSON + Excel）獨立出來，方便單獨測試。
+| 指標 | 重構前 | 重構後 |
+|---|---|---|
+| 鏈上 TPS（automine） | 1.0 | 213 |
+| 全部上鏈耗時（automine） | 828.6 秒 | 3.8 秒 |
+| 鏈上 TPS（1 秒出塊） | 未量測 | 154 |
+| 4000 筆（1 秒出塊） | 未量測 | 182 TPS、0 遺失 |
+| 收件速率 | 3738 req/s（不驗章） | 約 860–1040 req/s（含驗章） |
 
-以上重構刻意保留了原本程式碼中「看起來像 bug 但目前是既有行為」的地方（例如 Bundler
-在批次處理期間新進的 UserOperation 會被整批清空、`sendUserOp-tps.js` 的 `sendBatch`
-每次呼叫都會重新從鏈上讀取 nonce），沒有做行為變更。
+| 檢測 | 重構前 | 重構後 |
+|---|---|---|
+| 滲透測試成功的攻擊（共 13 項） | 12 | 0 |
+| `npm audit` critical / high / moderate / low | 5 / 21 / 28 / 20 | 0 / 0 / 0 / 15 |
+
+數字取決於硬體與節點，僅供相對比較。
+
+## 已知限制
+
+- 簽章只涵蓋單一 UserOp 與 `userOpsCount`，並未承諾「整組有哪些操作」。同一簽署者若對
+  相同 `meta_tx_id` / 順位簽過多個版本，持有者可替換組合。參與者之間需互相信任。
+- 已登記的錢包擁有者若預知他人的 `meta_tx_id`，可在 Bundler 佔用該順位；請使用隨機 ID。
+- UserOp 沒有到期時間；已簽但未執行的整組，在 nonce 被使用前都仍有效。
+- Mempool 只存在記憶體，Bundler 重啟會遺失待處理項目；僅支援單一實例。
+- Bundler 本身不提供 TLS，對外開放時請置於反向代理之後。
+- `npm audit` 剩餘的 low 等級項目來自相依套件（`elliptic` 系列），目前無修補版本可直接套用。

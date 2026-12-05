@@ -5,6 +5,8 @@ const { buildWalletCallData, computeUserOpHash, signUserOp } = require("../../li
 describe("lib/userOp", () => {
   const counterAddress = "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1";
 
+  const domain = { chainId: 31337n, entryPoint: "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1" };
+
   describe("buildWalletCallData", () => {
     it("encodes distinct calldata for increase and decrease", () => {
       const { increase, decrease } = buildWalletCallData(counterAddress);
@@ -41,21 +43,33 @@ describe("lib/userOp", () => {
   describe("computeUserOpHash", () => {
     it("is deterministic for identical input", () => {
       const op = baseUserOp();
-      expect(computeUserOpHash(op)).to.equal(computeUserOpHash(op));
+      expect(computeUserOpHash(op, domain)).to.equal(computeUserOpHash(op, domain));
     });
 
     it("changes when any field changes", () => {
-      const h1 = computeUserOpHash(baseUserOp());
-      const h2 = computeUserOpHash(baseUserOp({ nonce: "0x1" }));
-      const h3 = computeUserOpHash(baseUserOp({ meta_tx_order_id: 1 }));
+      const h1 = computeUserOpHash(baseUserOp(), domain);
+      const h2 = computeUserOpHash(baseUserOp({ nonce: "0x1" }), domain);
+      const h3 = computeUserOpHash(baseUserOp({ meta_tx_order_id: 1 }), domain);
       expect(h1).to.not.equal(h2);
       expect(h1).to.not.equal(h3);
     });
 
     it("ignores the signature field (hash is over the unsigned op)", () => {
-      const h1 = computeUserOpHash(baseUserOp({ signature: "0x" }));
-      const h2 = computeUserOpHash(baseUserOp({ signature: "0xdead" }));
+      const h1 = computeUserOpHash(baseUserOp({ signature: "0x" }), domain);
+      const h2 = computeUserOpHash(baseUserOp({ signature: "0xdead" }), domain);
       expect(h1).to.equal(h2);
+    });
+  });
+
+  describe("hash domain", () => {
+    it("is bound to chainId and EntryPoint", () => {
+      const h = computeUserOpHash(baseUserOp(), domain);
+      expect(computeUserOpHash(baseUserOp(), { ...domain, chainId: 1n })).to.not.equal(h);
+      expect(computeUserOpHash(baseUserOp(), { ...domain, entryPoint: counterAddress })).to.not.equal(h);
+    });
+
+    it("refuses to hash without a domain", () => {
+      expect(() => computeUserOpHash(baseUserOp())).to.throw("chainId");
     });
   });
 
@@ -63,9 +77,9 @@ describe("lib/userOp", () => {
     it("produces a signature recoverable to the signer's address", async () => {
       const wallet = ethers.Wallet.createRandom();
       const op = baseUserOp();
-      const signature = await signUserOp(op, wallet);
+      const signature = await signUserOp(op, wallet, domain);
 
-      const hash = computeUserOpHash(op);
+      const hash = computeUserOpHash(op, domain);
       const recovered = ethers.verifyMessage(ethers.getBytes(hash), signature);
       expect(recovered).to.equal(wallet.address);
     });

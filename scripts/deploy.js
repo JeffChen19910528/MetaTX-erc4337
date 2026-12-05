@@ -5,15 +5,17 @@ const config = require("../lib/config");
 async function main() {
     const provider = hre.ethers.provider;
 
+    for (const name of ["PRIVATE_KEY_A", "PRIVATE_KEY_B"]) {
+        if (!process.env[name]) throw new Error(`${name} 未設定，請參考 .env.example`);
+    }
+
     const wallets = [
         {
             name: "A",
-            privateKey: process.env.PRIVATE_KEY_A,
             signer: new hre.ethers.Wallet(process.env.PRIVATE_KEY_A, provider)
         },
         {
             name: "B",
-            privateKey: process.env.PRIVATE_KEY_B,
             signer: new hre.ethers.Wallet(process.env.PRIVATE_KEY_B, provider)
         }
     ];
@@ -49,7 +51,6 @@ async function main() {
         deployResult.wallets.push({
             name: w.name,
             address: await w.signer.getAddress(),
-            privateKey: w.privateKey,
             walletAddress: walletAddress
         });
     }

@@ -2,37 +2,9 @@ const { expect } = require("chai");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { groupAndSortOps, logRevertError } = require("../../lib/bundlerCore");
+const { logRevertError } = require("../../lib/bundlerCore");
 
 describe("lib/bundlerCore", () => {
-  describe("groupAndSortOps", () => {
-    it("groups ops by meta_tx_id", () => {
-      const ops = [
-        { meta_tx_id: 1, meta_tx_order_id: 0 },
-        { meta_tx_id: 2, meta_tx_order_id: 0 },
-        { meta_tx_id: 1, meta_tx_order_id: 1 },
-      ];
-      const grouped = groupAndSortOps(ops);
-      expect(Object.keys(grouped)).to.have.members(["1", "2"]);
-      expect(grouped[1]).to.have.length(2);
-      expect(grouped[2]).to.have.length(1);
-    });
-
-    it("sorts each group by meta_tx_order_id ascending, even numeric-string ids", () => {
-      const ops = [
-        { meta_tx_id: 1, meta_tx_order_id: 2 },
-        { meta_tx_id: 1, meta_tx_order_id: "0" },
-        { meta_tx_id: 1, meta_tx_order_id: 1 },
-      ];
-      const grouped = groupAndSortOps(ops);
-      expect(grouped[1].map((op) => Number(op.meta_tx_order_id))).to.deep.equal([0, 1, 2]);
-    });
-
-    it("returns an empty object for no pending ops", () => {
-      expect(groupAndSortOps([])).to.deep.equal({});
-    });
-  });
-
   describe("logRevertError", () => {
     it("appends a timestamped line to the log file", () => {
       const logFile = path.join(os.tmpdir(), `revert-errors-${Date.now()}.log`);

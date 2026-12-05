@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.24;
+
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 interface IWallet {
     function validateUserOp(
@@ -9,7 +11,7 @@ interface IWallet {
     ) external returns (uint256 validUntil, uint256 validAfter);
 }
 
-contract EntryPoint {
+contract EntryPoint is ReentrancyGuard {
     event UserOpHandled(address indexed sender, bool success, string reason);
     event MetaTransactionHandled(uint256 indexed meta_tx_id, bool success);
 
@@ -30,55 +32,10 @@ contract EntryPoint {
         uint8 userOpsCount;
     }
 
-    function handleOps(UserOperation[] calldata ops, address beneficiary) external {
-        require(ops.length > 0, "No operations provided");
-
-        uint256 meta_tx_id = ops[0].meta_tx_id;
-
-        // Ensure all ops belong to the same meta_tx_id
-        for (uint256 i = 1; i < ops.length; i++) {
-            require(ops[i].meta_tx_id == meta_tx_id, "Mixed meta_tx_id not allowed");
-        }
-
-        // Copy and sort operations by meta_tx_order_id
-        UserOperation[] memory sortedOps = new UserOperation[](ops.length);
-        for (uint256 i = 0; i < ops.length; i++) {
-            sortedOps[i] = ops[i];
-        }
-
-        for (uint256 i = 0; i < sortedOps.length; i++) {
-            for (uint256 j = i + 1; j < sortedOps.length; j++) {
-                if (sortedOps[j].meta_tx_order_id < sortedOps[i].meta_tx_order_id) {
-                    UserOperation memory temp = sortedOps[i];
-                    sortedOps[i] = sortedOps[j];
-                    sortedOps[j] = temp;
-                }
-            }
-        }
-
-        // Perform ACID-style grouped execution using self-call
-        try this._processSortedOps(sortedOps, meta_tx_id, beneficiary) {
-            emit MetaTransactionHandled(meta_tx_id, true);
-        } catch Error(string memory err) {
-            emit MetaTransactionHandled(meta_tx_id, false);
-            revert(err);
-        } catch {
-            emit MetaTransactionHandled(meta_tx_id, false);
-            revert("MetaTransaction failed");
-        }
-    }
-
-    function _processSortedOps(
-        UserOperation[] memory sortedOps,
-        uint256 meta_tx_id,
-        address beneficiary
-    ) external {
-        require(msg.sender == address(this), "Only self-call allowed");
-
-        for (uint256 i = 0; i < sortedOps.length; i++) {
-            UserOperation memory op = sortedOps[i];
-
-            bytes32 userOpHash = keccak256(abi.encode(
+    /// @notice Hash a wallet owner signs. Bound to this EntryPoint and chain.
+    function getUserOpHash(UserOperation calldata op) public view returns (bytes32) {
+        bytes32 opHash = keccak256(
+            abi.encode(
                 op.sender,
                 op.nonce,
                 op.initCode,
@@ -92,30 +49,89 @@ contract EntryPoint {
                 op.meta_tx_id,
                 op.meta_tx_order_id,
                 op.userOpsCount
-            ));
+            )
+        );
+        return keccak256(abi.encode(opHash, address(this), block.chainid));
+    }
 
-            IWallet(op.sender).validateUserOp(op, userOpHash, 0);
+    /// @notice Executes one complete meta-transaction; reverts as a whole on any failure.
+    function handleOps(UserOperation[] calldata ops, address /* beneficiary */) external nonReentrant {
+        _executeMetaTx(ops);
+        emit MetaTransactionHandled(ops[0].meta_tx_id, true);
+    }
 
-            (bool callSuccess, bytes memory ret) = op.sender.call{gas: op.callGasLimit}(op.callData);
-            if (!callSuccess) {
-                string memory failReason = ret.length >= 68 ? _decodeRevertReason(ret) : "Execution failed";
-                revert(failReason);
+    /// @notice Executes many meta-transactions in one transaction. Each one is atomic.
+    /// @param revertOnFailure true: any failure reverts everything (used for gas estimation).
+    ///        false: a failing meta-transaction is rolled back alone and the rest proceed.
+    function handleMetaTxs(
+        UserOperation[][] calldata metaTxs,
+        bool revertOnFailure
+    ) external nonReentrant returns (bool[] memory results) {
+        uint256 total = metaTxs.length;
+        require(total > 0, "No operations provided");
+        results = new bool[](total);
+
+        for (uint256 i = 0; i < total; i++) {
+            UserOperation[] calldata ops = metaTxs[i];
+            require(ops.length > 0, "No operations provided");
+
+            if (revertOnFailure) {
+                this.executeMetaTx(ops);
+                results[i] = true;
+            } else {
+                // Revert data is deliberately not copied (return-bomb safe).
+                try this.executeMetaTx(ops) {
+                    results[i] = true;
+                } catch {}
             }
-
-            emit UserOpHandled(op.sender, true, "");
-        }
-
-        if (beneficiary != address(0)) {
-            payable(beneficiary).transfer(0); // 模擬獎勵行為
+            emit MetaTransactionHandled(ops[0].meta_tx_id, results[i]);
         }
     }
 
-    function _decodeRevertReason(bytes memory ret) internal pure returns (string memory) {
-        assembly {
-            ret := add(ret, 0x04)
-        }
-        return abi.decode(ret, (string));
+    /// @dev External only so that handleMetaTxs can roll back one meta-transaction.
+    function executeMetaTx(UserOperation[] calldata ops) external {
+        require(msg.sender == address(this), "Only self-call allowed");
+        _executeMetaTx(ops);
     }
 
-    receive() external payable {}
+    /// @dev O(n): every op is placed directly into the slot named by meta_tx_order_id.
+    ///      Requiring orders to be exactly 0..n-1 and userOpsCount == n guarantees
+    ///      nobody can execute a subset of what the signers agreed to.
+    function _executeMetaTx(UserOperation[] calldata ops) internal {
+        uint256 count = ops.length;
+        require(count > 0, "No operations provided");
+
+        uint256 metaTxId = ops[0].meta_tx_id;
+        uint256[] memory slots = new uint256[](count); // order => index + 1
+
+        for (uint256 i = 0; i < count; i++) {
+            UserOperation calldata op = ops[i];
+            require(op.meta_tx_id == metaTxId, "Mixed meta_tx_id not allowed");
+            require(op.userOpsCount == count, "Incomplete meta transaction");
+            uint256 order = op.meta_tx_order_id;
+            require(order < count && slots[order] == 0, "Invalid meta_tx_order_id");
+            slots[order] = i + 1;
+        }
+
+        for (uint256 i = 0; i < count; i++) {
+            _executeOp(ops[slots[i] - 1]);
+        }
+    }
+
+    function _executeOp(UserOperation calldata op) internal {
+        (uint256 validUntil, uint256 validAfter) = IWallet(op.sender).validateUserOp{
+            gas: op.verificationGasLimit
+        }(op, getUserOpHash(op), 0);
+        require(block.timestamp >= validAfter && block.timestamp <= validUntil, "UserOp outside validity window");
+
+        (bool success, bytes memory ret) = op.sender.call{gas: op.callGasLimit}(op.callData);
+        if (!success) {
+            require(ret.length > 0, "Execution failed");
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
+
+        emit UserOpHandled(op.sender, true, "");
+    }
 }

@@ -10,7 +10,7 @@ node_modules
 deploy.json
 tps-log.json
 tps-log.xlsx
-revert-errors.log
+revert-errors.log*
 
 # hardhat
 artifacts

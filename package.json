@@ -4,22 +4,38 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "hardhat test"
+    "test": "hardhat test",
+    "stress": "hardhat compile && node stress/loadtest.js",
+    "pentest": "hardhat compile && node security/pentest.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@openzeppelin/contracts": "^5.3.0",
-    "axios": "^1.9.0",
-    "body-parser": "^2.2.0",
+    "@openzeppelin/contracts": "^5.6.1",
+    "axios": "^1.20.0",
     "dotenv": "^16.5.0",
-    "ethers": "^6.13.7",
+    "ethers": "^6.17.0",
     "exceljs": "^4.4.0",
-    "express": "^5.1.0"
+    "express": "^5.2.1",
+    "secp256k1": "^5.0.2"
   },
   "devDependencies": {
-    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
-    "hardhat": "^2.23.0"
+    "@nomicfoundation/hardhat-chai-matchers": "^2.1.0",
+    "@nomicfoundation/hardhat-ethers": "^3.1.0",
+    "chai": "^4.5.0",
+    "hardhat": "^2.29.2"
+  },
+  "overrides": {
+    "tmp": "^0.2.7",
+    "uuid": "^11.1.1",
+    "mocha": {
+      "minimatch": "^11.0.10",
+      "serialize-javascript": "^7.1.5"
+    },
+    "ethers": {
+      "ws": "^8.23.1"
+    },
+    "glob": "^14.0.7"
   }
 }

@@ -27,9 +27,15 @@ async function main() {
   } else {
     logs.sort((a, b) => a.blockNumber - b.blockNumber || a.transactionIndex - b.transactionIndex);
 
+    // One RPC call per distinct block instead of one per event.
+    const numbers = [...new Set(logs.map((l) => l.blockNumber))];
+    const blocks = new Map(
+      await Promise.all(numbers.map(async (n) => [n, await provider.getBlock(n)]))
+    );
+
     for (const log of logs) {
       const { sender, success, reason } = log.args;
-      const block = await log.getBlock();
+      const block = blocks.get(log.blockNumber);
       const ts = new Date(block.timestamp * 1000).toISOString();
       console.log(`🧾 [${ts}] block=${log.blockNumber} txIndex=${log.transactionIndex}`);
       console.log(`   ↳ sender=${sender}`);

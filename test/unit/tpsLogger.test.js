@@ -18,6 +18,7 @@ describe("lib/tpsLogger", () => {
     const logger = createTpsLogger({
       jsonFile,
       xlsxFile,
+      intervalMs: 10000,
       getProcessedCount: () => processed,
     });
 

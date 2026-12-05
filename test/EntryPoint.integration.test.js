@@ -22,6 +22,11 @@ describe("EntryPoint meta-transaction flow", () => {
     walletCallData = buildWalletCallData(await counter.getAddress());
   });
 
+  async function domain() {
+    const { chainId } = await ethers.provider.getNetwork();
+    return { chainId, entryPoint: await entryPoint.getAddress() };
+  }
+
   async function buildOp({ wallet, owner, action, nonce, metaTxId, orderId, opsCount }) {
     const userOp = {
       sender: await wallet.getAddress(),
@@ -39,7 +44,7 @@ describe("EntryPoint meta-transaction flow", () => {
       meta_tx_order_id: orderId,
       userOpsCount: opsCount,
     };
-    userOp.signature = await signUserOp(userOp, owner);
+    userOp.signature = await signUserOp(userOp, owner, await domain());
     return userOp;
   }
 
